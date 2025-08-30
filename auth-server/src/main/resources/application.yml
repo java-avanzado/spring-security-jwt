@@ -1,0 +1,14 @@
+server:
+  port: 9000
+
+spring:
+  application:
+    name: auth-server
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+# Authorization Server emite tokens JWT con issuer http://localhost:9000
