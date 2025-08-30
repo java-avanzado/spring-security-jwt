@@ -1,0 +1,27 @@
+version: "3.9"
+
+services:
+  auth-server:
+    build:
+      context: .
+      dockerfile: auth-server/DockerFILE
+    image: microsec-auth-server:latest
+    container_name: auth-server
+    ports:
+      - "9000:9000"
+    environment:
+      - SERVER_PORT=9000
+
+  resource-server:
+    build:
+      context: .
+      dockerfile: resource-server/DockerFILE
+    image: microsec-resource-server:latest
+    container_name: resource-server
+    ports:
+      - "8081:8081"
+    environment:
+      - SERVER_PORT=8081
+      - SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=http://auth-server:9000
+    depends_on:
+      - auth-server
