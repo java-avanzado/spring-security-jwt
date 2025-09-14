@@ -1,5 +1,5 @@
 server:
-  port: 8081
+  port: 8082
 
 spring:
   application:
@@ -8,10 +8,17 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:9000
+          issuer-uri: http://keycloak:8080/realms/java-avanzado
+          jwk-set-uri: http://keycloak:8080/realms/java-avanzado/protocol/openid-connect/certs
 
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+
+logging:
+  level:
+    org:
+      springframework:
+        security: DEBUG
