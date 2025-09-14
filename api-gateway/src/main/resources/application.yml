@@ -1,0 +1,46 @@
+server:
+  port: 8081
+
+keycloak-client:
+  server-url: http://keycloak:8080 # Base URL of Keycloak
+  realm: java-avanzado  # Realm name in Keycloak
+  client-id: api-gateway # Client registered in that realm
+  client-secret: Yoqb9MsXvDGSxxOtqzTXLC8OYmrPmXXy # Client secret (for confidential clients)
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webflux:
+          default-filters:
+            - TokenRelay=
+          routes:
+            - id: resource-server
+              uri: ${RESOURCE_SERVER_URI:http://resource-server:8082}
+              predicates:
+                - Path=/resource/**
+              filters:
+                - StripPrefix=1
+
+  security:
+    oauth2:
+      client:
+        registration:
+          keycloak:
+            client-id: ${keycloak-client.client-id}
+            client-secret: ${keycloak-client.client-secret}
+            redirect-uri: ${OAUTH2_REDIRECT_URI:{baseUrl}/login/oauth2/code/keycloak}
+            authorization-grant-type: authorization_code
+            scope: openid,profile,email
+        provider:
+          keycloak:
+            issuer-uri: ${keycloak-client.server-url}/realms/${keycloak-client.realm}
+            user-name-attribute: preferred_username
+
+logging:
+  level:
+    root: INFO
+    org.springframework.cloud.gateway: DEBUG
+    org.springframework.security: TRACE
