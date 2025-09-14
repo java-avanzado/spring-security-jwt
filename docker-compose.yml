@@ -1,27 +1,80 @@
-version: "3.9"
-
 services:
-  auth-server:
-    build:
-      context: .
-      dockerfile: auth-server/DockerFILE
-    image: microsec-auth-server:latest
-    container_name: auth-server
-    ports:
-      - "9000:9000"
-    environment:
-      - SERVER_PORT=9000
-
+  # Resource Server (API) :: 8082
   resource-server:
     build:
       context: .
-      dockerfile: resource-server/DockerFILE
-    image: microsec-resource-server:latest
+      dockerfile: resource-server/Dockerfile
     container_name: resource-server
     ports:
-      - "8081:8081"
+      - "8082:8082"
+    environment:
+      - SERVER_PORT=8082
+      - SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=http://keycloak:8080/realms/java-avanzado
+    depends_on:
+      - api-gateway
+      - keycloak
+
+  # API Gateway :: 8081
+  api-gateway:
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
+    container_name: api-gateway
     environment:
       - SERVER_PORT=8081
-      - SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=http://auth-server:9000
+      - RESOURCE_SERVER_URI=http://resource-server:8082
+      - OAUTH2_REDIRECT_URI=http://localhost:8080/login/oauth2/code/keycloak
+    ports:
+      - "8081:8081"
     depends_on:
-      - auth-server
+      - keycloak
+
+  # --- Keycloak stack ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      - POSTGRES_DB=keycloak
+      - POSTGRES_USER=keycloak
+      - POSTGRES_PASSWORD=keycloak
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432" # optional, for local debugging
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "keycloak" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # Keycloak :: 8080
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: keycloak
+    command: start-dev
+    environment:
+      # Admin credentials to access http://localhost:8080
+      - KEYCLOAK_ADMIN=admin
+      - KEYCLOAK_ADMIN_PASSWORD=admin
+      # DB configuration
+      - KC_DB=postgres
+      - KC_DB_URL_HOST=postgres
+      - KC_DB_URL_DATABASE=keycloak
+      - KC_DB_USERNAME=keycloak
+      - KC_DB_PASSWORD=keycloak
+      # Optional proxy header support if running behind reverse proxies
+      - KC_HTTP_ENABLED=true
+    ports:
+      - "8080:8080"
+      - "9000:9000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/health/live" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+volumes:
+  postgres_data:

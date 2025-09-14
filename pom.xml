@@ -12,7 +12,7 @@
   </description>
 
   <modules>
-    <module>auth-server</module>
+    <module>api-gateway</module>
     <module>resource-server</module>
   </modules>
 

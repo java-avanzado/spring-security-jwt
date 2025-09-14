@@ -1,181 +1,180 @@
-# Ejemplo básico de Microservicios con Seguridad OAuth2 y Spring Security (Java 21)
+# Proyecto: API Gateway + Resource Server + Keycloak (Docker)
 
-Este repositorio contiene un ejemplo mínimo de un entorno de microservicios con:
+Este repositorio muestra un stack mínimo, listo para ejecutar con Docker
+Compose, que integra:
 
-- Un Authorization Server (Spring Authorization Server) que emite tokens JWT.
-- Un Resource Server (API) protegido con Spring Security que valida JWT y aplica
-  control de acceso por roles.
+- API Gateway (Spring Cloud Gateway + OAuth2 Client) para iniciar sesión con
+  Keycloak y hacer Token Relay a los servicios internos.
+- Resource Server (Spring Security) que valida JWT y aplica control de acceso
+  por roles.
+- Keycloak 26 con Postgres 16 como Identity Provider (IdP).
 
 Tecnologías principales:
-
 - Java 21
-- Maven (multi-módulo)
+- Maven multi-módulo
 - Spring Boot 3.3.x
-- Spring Authorization Server 1.3.x
+- Spring Cloud Gateway
+- Spring Security (Resource Server)
+- Keycloak 26 + Postgres 16 (Docker)
 
-## Módulos
+## Arquitectura y puertos
 
-- `auth-server`: servidor de autorización (OAuth2/OIDC) que autentica usuarios y
-  emite tokens.
-- `resource-server`: API protegida que requiere un JWT válido y aplica
-  restricciones por roles.
+- api-gateway (8081): front-door del sistema. Inicia el login con Keycloak
+  usando Authorization Code y reenvía el access token a los servicios internos (
+  Token Relay).
+- resource-server (8082): API protegida que valida el JWT (issuer = Keycloak) y
+  controla acceso por roles.
+- keycloak (8080): servidor IdP para autenticación y emisión de tokens.
+- postgres (5432): base de datos para Keycloak.
 
-## Requisitos
+Diagrama de alto nivel (PlantUML):
 
-- Java 21
-- Maven 3.9+
+```plantuml
+@startuml
+hide footbox
+actor User as U
+participant "API Gateway (8081)" as G
+participant "Keycloak (8080)" as K
+participant "Resource Server (8082)" as R
 
-## Cómo compilar
+U -> G: Solicita /resource/api/user
+G -> K: Redirige a login (OIDC Authorization Code)
+U -> K: Credenciales
+K -> G: Redirige con authorization code
+G -> K: Intercambia code por tokens (access_token, id_token)
+K --> G: Tokens
+G -> R: Llama /api/user con Authorization: Bearer access_token (Token Relay)
+R -> K: Descarga JWKS / valida issuer
+K --> R: JWKS
+R --> G: 200 OK
+G --> U: 200 OK
+@enduml
+```
+
+## Cómo ejecutar con Docker Compose
+
+1) Levanta todo el stack:
 
 ```bash
-mvn -q -e -U clean package
+docker compose up -d --build
 ```
 
-## Cómo ejecutar
+2) Servicios expuestos:
 
-En terminales separadas:
+- API Gateway: http://localhost:8081
+- Resource Server (directo, para depurar): http://localhost:8082
+- Keycloak Admin Console: http://localhost:8080 (admin / admin)
 
-1) Authorization Server en puerto 9000
-
+3) Ver logs (ejemplos):
 ```bash
-mvn -q -pl auth-server -am spring-boot:run
+docker compose logs -f api-gateway
+docker compose logs -f resource-server
+docker compose logs -f keycloak
 ```
 
-2) Resource Server en puerto 8081
-
+4) Parar y limpiar:
 ```bash
-mvn -q -pl resource-server -am spring-boot:run
+docker compose down -v
 ```
 
-## Usuarios y Roles
+## Configuración de Keycloak (mínima)
 
-El Authorization Server define un usuario de ejemplo en memoria:
+El compose levanta Keycloak vacío. Pasos típicos para probar el flujo
+end-to-end:
 
-- admin / admin123 -> ROLE_ADMIN
-- user / user123 -> ROLE_USER
+1. Crea un Realm (por ejemplo, `java-avanzado`). Si usas otro nombre, actualiza
+   `api-gateway/src/main/resources/application.yml` (keycloak-client.realm) y,
+   si corresponde, la variable del resource-server en compose.
+2. Crea un Client confidencial llamado `api-gateway`:
+    - Access Type: confidential
+    - Client Authentication: ON
+    - Valid Redirect URIs: `http://localhost:8081/login/oauth2/code/keycloak`
+    - Web origins: `http://localhost:8081` (y tu frontend si aplica)
+    - Copia el Client Secret y ajústalo en
+      `api-gateway/src/main/resources/application.yml` (
+      keycloak-client.client-secret) o vía env var.
+3. Usuarios y roles:
+    - Crea usuarios en el realm.
+    - Define roles de cliente para `api-gateway` (por ejemplo, `USER`, `ADMIN`).
+    - Asigna a cada usuario los Client Roles del cliente `api-gateway` que
+      correspondan.
 
-Los roles del usuario autenticado se incluyen dentro del token JWT en el claim
-`roles` gracias a un customizer.
+Importante sobre roles en el JWT:
 
-## Cliente OAuth2 registrado
+- El resource-server extrae authorities desde el claim
+  `resource_access.api-gateway.roles` y las mapea a `ROLE_...`.
+- Por ello, usa Client Roles del cliente `api-gateway` para controlar acceso.
 
-Se registra un cliente en memoria con:
+## Configuración del API Gateway
 
-- clientId: `demo-client`
-- clientSecret: `demo-secret`
-- grant types: `authorization_code`, `refresh_token`, `client_credentials`
-- scopes: `openid`, `profile`, `api.read`, `api.write`
-- redirect URIs válidas:
-    - `http://127.0.0.1:8081/login/oauth2/code/demo-client`
-    - `http://127.0.0.1:8081/authorized`
-    - `https://oidcdebugger.com/debug` (útil para pruebas manuales)
+Archivo: `api-gateway/src/main/resources/application.yml`
 
-Nota: Para acceder a endpoints que requieren roles de usuario (no solo
-credenciales de cliente), utiliza el flujo Authorization Code (no
-`client_credentials`).
+- Puerto: 8081
+- OAuth2 Client: registrado como `keycloak`, con issuer
+  `${keycloak-client.server-url}/realms/${keycloak-client.realm}`.
+- Flujo: Authorization Code (oauth2Login) con login en Keycloak.
+- Token Relay: el gateway reenvía el access token a los servicios internos.
+- Rutas:
+    - id: `resource-server`
+        - Predicado: `Path=/resource/**`
+        - Filtro: `StripPrefix=1`
+        - URI destino: `http://resource-server:8082`
 
-## Endpoints del Resource Server
+Ejemplos de navegación a través del gateway:
 
-- `GET http://localhost:8081/api/public` -> Público (sin autenticación)
-- `GET http://localhost:8081/api/user` -> Requiere rol `ROLE_USER` o
-  `ROLE_ADMIN`
-- `GET http://localhost:8081/api/admin` -> Requiere rol `ROLE_ADMIN`
+- http://localhost:8081/resource/api/public
+- http://localhost:8081/resource/api/user
+- http://localhost:8081/resource/api/admin
 
-## Flujo de prueba (Authorization Code) con oidcdebugger.com
+Al navegar a endpoints protegidos, el gateway iniciará el login contra Keycloak;
+tras autenticarse, el token se reenvía al resource-server.
 
-Esta es una forma sencilla de obtener un token para probar los endpoints
-protegidos.
+## Configuración del Resource Server
 
-1. Abre: https://oidcdebugger.com/debug
-2. Configura:
-    - Authorization Endpoint: `http://localhost:9000/oauth2/authorize`
-    - Token Endpoint: `http://localhost:9000/oauth2/token`
-    - Client ID: `demo-client`
-    - Client Secret: `demo-secret`
-    - Redirect URI: `https://oidcdebugger.com/debug`
-    - Scope: `openid profile api.read api.write`
-    - Use PKCE: opcional (puedes desactivarlo en este ejemplo)
-3. Haz clic en "Start" y cuando se te pida, inicia sesión:
-    - Usuario: `user` (o `admin`)
-    - Password: según corresponda
-4. oidcdebugger intercambiará el code por un token y te mostrará el
-   `access_token` (JWT).
-5. Copia el `access_token` y ejecútalo contra la API:
+Archivo: `resource-server/src/main/resources/application.yml`
 
-```bash
-# Ejemplo con usuario (ROLE_USER)
-curl -s -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:8081/api/user | jq
+- Puerto: 8082
+- Valida JWT usando JWK Set URI derivado del issuer configurado por env var en
+  Docker Compose:
+    -
+    `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=http://keycloak:8080/realms/java-avanzado`
+- Conversión de roles: un conversor personalizado lee
+  `resource_access.api-gateway.roles` del token y crea authorities `ROLE_...`.
 
-# Si intentas acceder a /api/admin con ROLE_USER, debe retornar 403
-curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:8081/api/admin
+Endpoints expuestos por el resource-server (consumir preferentemente a través
+del gateway):
 
-# Con usuario admin (ROLE_ADMIN)
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8081/api/admin | jq
-```
+- GET /api/public -> público
+- GET /api/user -> requiere ROLE_USER o ROLE_ADMIN
+- GET /api/admin -> requiere ROLE_ADMIN
 
-## Validación de JWT en el Resource Server
+Vía gateway quedarían bajo `/resource/...`.
 
-El Resource Server valida automáticamente los JWT usando el `issuer-uri` del
-Authorization Server (`http://localhost:9000`). También convierte el claim
-`roles` en authorities de Spring (`ROLE_...`) para poder usar `hasRole(...)` en
-las reglas.
+## Pruebas rápidas
 
-## Estructura
+- Público (sin login):
+    - `curl http://localhost:8081/resource/api/public`
+- Acceso autenticado vía navegador:
+    - Abre `http://localhost:8081/resource/api/user` y autentícate en Keycloak.
+- Respuesta directa (sin gateway) para depuración:
+    -
+    `curl -H "Authorization: Bearer <ACCESS_TOKEN>" http://localhost:8082/api/user`
 
-```
-.
-├── pom.xml (padre)
-├── auth-server
-│   ├── pom.xml
-│   ├── src/main/java/com/example/security/authserver
-│   │   ├── AuthServerApplication.java
-│   │   └── config/SecurityConfig.java
-│   └── src/main/resources/application.yml
-└── resource-server
-    ├── pom.xml
-    ├── src/main/java/com/example/security/resourceserver
-    │   ├── ResourceServerApplication.java
-    │   ├── config/SecurityConfig.java
-    │   └── web/ApiController.java
-    └── src/main/resources/application.yml
-```
+## Variables de entorno útiles
+
+- Resource Server (docker-compose.yml):
+    - `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI` → issuer de
+      Keycloak dentro de la red de Docker, p.ej.
+      `http://keycloak:8080/realms/java-avanzado`.
+- API Gateway (application.yml o env):
+    - `keycloak-client.server-url`, `keycloak-client.realm`,
+      `keycloak-client.client-id`, `keycloak-client.client-secret`.
+    - `OAUTH2_REDIRECT_URI` si necesitas personalizar la URL de redirección.
 
 ## Notas
 
-- Este proyecto es solo para demostración. En producción, debes usar un almacén
-  de claves seguro para las llaves JWT y una base de datos/IdP para usuarios.
-- Puedes añadir una puerta de enlace (API Gateway) o más microservicios
-  siguiendo el mismo patrón.
-
-## Ejecución con Docker Compose
-
-Este repositorio incluye archivos para contenerizar ambos servicios y
-levantarlos con Docker Compose.
-
-Requisitos:
-
-- Docker y Docker Compose instalados
-
-Comandos:
-
-```bash
-# Construir imágenes y levantar servicios
-docker compose up -d --build
-
-# Ver logs
-docker compose logs -f auth-server
-docker compose logs -f resource-server
-
-# Probar endpoints
-curl http://localhost:8081/api/public
-
-# Parar y eliminar contenedores
-docker compose down
-```
-
-Detalles:
-
-- auth-server expone el puerto 9000.
-- resource-server expone el puerto 8081 y recibe por variable de entorno el
-  issuer `http://auth-server:9000` para validar los JWT dentro de la red de
-  Docker.
+- Cambia las credenciales por defecto de Keycloak en entornos reales.
+- Si cambias el nombre del cliente en Keycloak, actualiza el `CLIENT_ID`
+  esperado por el conversor en el resource-server o alinea los nombres.
+- El puerto 5432 está mapeado para depuración local; no es necesario para el
+  flujo normal.
